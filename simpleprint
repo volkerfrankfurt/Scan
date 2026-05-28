@@ -1,0 +1,304 @@
+<?php
+
+// ============================================================
+// CONFIGURATION: 
+// Define which Fluent Form IDs this code applies to.
+// ============================================================
+
+function vmd_pt_get_allowed_form_ids(): array {
+
+    $host = parse_url(home_url(), PHP_URL_HOST);
+
+    $includedFormsByHost = [
+        'business-coach-frankfurt.de' => [80, 82],
+        'traumaintegration.de'        => [74, 75],
+    ];
+
+    return $includedFormsByHost[$host] ?? [];
+}
+
+// ============================================================
+// PDF DOWNLOAD BUTTON — Plain JS / Native Browser Print
+//
+// HOW IT WORKS
+// - Only loads script on pages with the relevant Fluent Forms
+// - Opens a temporary print window
+// - Injects cloned content
+// - Applies print-specific styling
+// - Uses browser "Save as PDF"
+//
+// Setup in Fluent Forms:
+//   - Wrap printable content:
+//         class="my-printable-content"
+//   - Add download button:
+//         id="download-pdf-btn"
+//   - Add .no-pdf to anything excluded from PDF
+//   - FF apply .ff_exclude to any elements 
+//                  excluded due to conditional logic
+// ============================================================
+
+
+// ============================================================
+// HELPER: Detect Fluent Forms on current page
+// ============================================================
+
+function vmd_pt_should_load_pdf_script(): bool {
+
+    // Only execute on post / pages / cpt e.g. archives.
+    if (!is_singular()) {
+        return false;
+    }
+
+    global $post;
+
+    if (!$post || empty($post->post_content)) {
+        return false;
+    }
+
+    $allowed_ids = vmd_pt_get_allowed_form_ids();
+
+    if (empty($allowed_ids)) {
+        return false;
+    }
+
+    $content = $post->post_content;
+    $found_form_ids = [];
+
+    // Detect Fluent Forms shortcode: [fluentform id="123"]
+    if (preg_match_all('/\[fluentform\s+id=["\']?(\d+)["\']?/i', $content, $matches)) {
+        $found_form_ids = array_merge($found_form_ids, $matches[1]);
+    }
+
+    // Detect Fluent Forms Gutenberg block
+    if (function_exists('has_block') && has_block('fluentform/block', $post)) {
+
+        preg_match_all('/"formId":"(\d+)"/', $content, $block_matches);
+
+        if (!empty($block_matches[1])) {
+            $found_form_ids = array_merge($found_form_ids, $block_matches[1]);
+        }
+    }
+
+    if (empty($found_form_ids)) {
+        return false;
+    }
+
+    // Check intersection: found forms vs allowed forms for this site
+    foreach ($found_form_ids as $form_id) {
+        if (in_array((int) $form_id, $allowed_ids, true)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+// ============================================================
+// LOAD SCRIPT ONLY WHEN NEEDED
+// ============================================================
+
+add_action('wp_footer', function () {
+
+    if (!vmd_pt_should_load_pdf_script()) {
+        return;
+    }
+
+    ?>
+    <script>
+
+    document.addEventListener("DOMContentLoaded", function () {
+
+        const button = document.getElementById("download-pdf-btn");
+
+        if (!button) return;
+
+        button.addEventListener("click", function () {
+
+            // Select printable container-class:  .my-printable-content
+            const original = document.querySelector(".my-printable-content");
+            if (!original) return;
+
+            // Clone content for pdf
+            const clone = original.cloneNode(true);
+
+            // Remove unwanted container classes from print       
+            clone.querySelectorAll('.no-pdf, .ff_excluded').forEach(el => el.remove());
+            
+            // Create print window
+            const printWindow = window.open('', '_blank');
+
+            if (!printWindow) {
+                alert("Popup blocked. Please allow popups for PDF printing.");
+                return;
+            }
+
+            // Prepare the Custom Title (shown in automatic print header)
+            const now = new Date();
+            const day = String(now.getDate()).padStart(2, '0');
+            const month = String(now.getMonth() + 1).padStart(2, '0');
+            const year = now.getFullYear();
+            const customTitle = `Personality Report_${day}.${month}.${year}`;
+
+            // Clone current page head and add the custom title header
+            const headClone = document.head.cloneNode(true);
+            
+            // Remove any existing title in the head clone and add our own
+            const existingTitle = headClone.querySelector('title');
+            if (existingTitle) existingTitle.remove();
+            
+            const newTitleTag = document.createElement("title");
+            newTitleTag.innerText = customTitle;
+            headClone.appendChild(newTitleTag);
+
+            // Build custom print styles
+            const printStyles = document.createElement("style");
+            printStyles.innerHTML = `
+                @page { size: A4; margin: 20mm; }
+
+                html, body { background: #fff !important; color: #000 !important; font-family: Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                
+                * { box-sizing: border-box; }
+                
+                p, li, td, th, a, div, span { color: #000 !important; }
+                
+                a { text-decoration: none; }
+                
+                img { max-width: 100%; height: auto; }
+
+                h1, h2, h3, h4, h5, h6, p, li, table { 
+                    page-break-inside: avoid; 
+                    break-inside: avoid; }
+
+                p, li, table {
+                    font-size: 16px !important; }
+
+                .page-break-before { 
+                    page-break-before: always; 
+                    break-before: page; }
+
+                .no-break {
+                    break-inside: avoid;
+                    page-break-inside: avoid;
+                    display: inline-block;
+                    width: 100%;
+                }
+
+                .pdf-header { 
+                    display: flex; 
+                    justify-content: space-between; 
+                    align-items: start; 
+                    margin-bottom: 20px; 
+                    padding-bottom: 10px; 
+                    border-bottom: 1px solid #ccc; 
+                }
+                
+                .pdf-header img { 
+                    height: 40px; }
+                
+                .pdf-contact { 
+                    text-align: right; 
+                    font-size: 12px; 
+                    line-height: 1.3; }
+                
+                .pdf-footer { 
+                    margin-top: 20px; 
+                    padding-top: 10px; 
+                    border-top: 1px solid #ddd; 
+                    text-align: center; 
+                    font-size: 10px; 
+                    color: #777; }
+            `;
+            headClone.appendChild(printStyles);
+
+            // Build HTML structure - Overall & Header
+            const wrapper = document.createElement("div");
+            const header = document.createElement("div");
+            header.className = "pdf-header";
+
+            // Content Header
+            const sites = {
+                "traumaintegration.de": {
+                    logo: "https://traumaintegration.de/wp-content/uploads/2025/11/Grun_Logo_2025_Volker-Dammann.webp",
+                    url: "https://traumaintegration.de"
+                },
+                "business-coach-frankfurt.de": {
+                    logo: "https://business-coach-frankfurt.de/wp-content/uploads/2025/11/Logo-Volker-Dammann-Executive-Coaching.webp",
+                    url: "https://business-coach-frankfurt.de"
+                }
+            };
+
+            const host = window.location.hostname;
+            const site = Object.keys(sites).find(d => host.includes(d)) || "business-coach-frankfurt.de";
+
+            header.innerHTML = `
+                <div><img src="${sites[site].logo}"></div>
+                <div class="pdf-contact">
+                    <strong>Volker Dammann</strong><br>
+                    Herbartstr. 21<br>
+                    60316 Frankfurt am Main<br>
+                    Germany<br>
+                    ${sites[site].url}
+                </div>
+            `;
+
+            // Content Footer (if needed)
+            const footer = document.createElement("div");
+            footer.className = "pdf-footer";
+            footer.innerHTML = `Generated on ${day}.${month}.${year}`;
+
+            // Append Contend
+            wrapper.appendChild(header);
+            wrapper.appendChild(clone);
+            // wrapper.appendChild(footer);
+
+            // Write to print window
+            printWindow.document.open();
+
+            // Set the property directly on the document object as well for best browser support
+            printWindow.document.title = customTitle; 
+            
+            const html = document.createElement("html");
+            html.appendChild(headClone);
+            const body = document.createElement("body");
+            body.appendChild(wrapper);
+            html.appendChild(body);
+
+            printWindow.document.write(html.outerHTML);
+            printWindow.document.close();
+
+
+            // IMPORTANT: Set title AFTER document exists
+            printWindow.document.title = customTitle;
+
+            // Replace about:blank in bottom address bar (automatic print footer)
+            try {
+
+                const fakeUrl =
+                    window.location.origin +
+                    window.location.pathname +
+                    '?print=1';
+
+                printWindow.history.replaceState({}, '', fakeUrl);
+
+            } catch (e) {
+
+                console.log('replaceState failed:', e);
+            }
+
+            // Wait for assets
+            printWindow.onload = function () {
+                setTimeout(function () {
+                    printWindow.focus();
+                    printWindow.print();
+                    printWindow.onafterprint = function () {
+                        printWindow.close();
+                    };
+                }, 300); // 300ms delay to ensure full rendering of page before priting.
+            };
+        });
+    });
+    </script>
+
+    <?php
+});
